@@ -152,42 +152,77 @@ Future<void> checkForUpdate(BuildContext context, {bool silent = true}) async {
   }
   if (!context.mounted) return;
   final release = r;
+  // null = notes shown, -1 = preparing (sha256 / connecting), 0..1 = downloading
   final progress = ValueNotifier<double?>(null);
+  final error = ValueNotifier<String?>(null);
+  var busy = false;
   await showDialog<void>(
     context: context,
     barrierDismissible: false,
-    builder: (ctx) => ValueListenableBuilder<double?>(
-      valueListenable: progress,
-      builder: (ctx, p, _) => AlertDialog(
-        title: Text('نسخهٔ ${release.version} آماده است'),
-        content: p == null
-            ? SingleChildScrollView(child: Text(release.notes.isEmpty ? 'بدون توضیحات' : release.notes))
-            : LinearProgressIndicator(value: p),
-        actions: p != null
-            ? const []
-            : [
-                TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('بعداً')),
-                FilledButton(
-                  onPressed: () async {
-                    progress.value = 0;
-                    try {
-                      await Updater.install(release, (v) => progress.value = v);
-                    } on PlatformException catch (e) {
-                      messenger?.showSnackBar(SnackBar(
-                          duration: const Duration(seconds: 6),
-                          content: Text(e.message ?? 'نصب ناموفق بود')));
-                    } catch (e) {
-                      messenger?.showSnackBar(SnackBar(content: Text('خطا: $e')));
-                    }
-                    if (ctx.mounted) Navigator.pop(ctx);
-                  },
-                  child: const Text('به‌روزرسانی'),
+    builder: (ctx) => AnimatedBuilder(
+      animation: Listenable.merge([progress, error]),
+      builder: (ctx, _) {
+        final p = progress.value, err = error.value;
+        Future<void> start() async {
+          if (busy) return; // a second tap while starting does nothing
+          busy = true;
+          error.value = null;
+          progress.value = -1; // visible feedback at once, before any network call
+          try {
+            await Updater.install(release, (v) => progress.value = v);
+            if (ctx.mounted) Navigator.pop(ctx);
+          } on PlatformException catch (e) {
+            error.value = e.message ?? 'نصب ناموفق بود';
+          } catch (e) {
+            error.value = 'خطا: $e';
+          } finally {
+            busy = false;
+            if (error.value != null) progress.value = null; // back to notes + retry
+          }
+        }
+
+        final downloading = p != null;
+        return AlertDialog(
+          title: Text('نسخهٔ ${release.version} آماده است'),
+          content: downloading
+              ? Column(mainAxisSize: MainAxisSize.min, children: [
+                  LinearProgressIndicator(value: p < 0 ? null : p),
+                  const SizedBox(height: 12),
+                  Text(p < 0
+                      ? 'در حال آماده‌سازی…'
+                      : 'دانلود ${(p * 100).round()}٪'),
+                ])
+              : SingleChildScrollView(
+                  child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (err != null) ...[
+                          Text(err, style: TextStyle(color: Theme.of(ctx).colorScheme.error)),
+                          const SizedBox(height: 12),
+                        ],
+                        Text(release.notes.isEmpty ? 'بدون توضیحات' : release.notes),
+                      ]),
                 ),
-              ],
-      ),
+          actions: downloading
+              ? const []
+              : [
+                  TextButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      child: const Text('بعداً')),
+                  FilledButton(
+                    onPressed: start,
+                    child: Text(err == null
+                        ? 'به‌روزرسانی'
+                        : 'تلاش دوباره'),
+                  ),
+                ],
+        );
+      },
     ),
   );
   progress.dispose();
+  error.dispose();
 }
 
 class _DigestSink implements Sink<Digest> {
